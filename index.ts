@@ -1,5 +1,4 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { Loader } from "@oh-my-pi/pi-tui";
 import { randomUUID } from "node:crypto";
 import { addressCompletion } from "./completion.ts";
 import { readFileSync } from "node:fs";
@@ -25,9 +24,9 @@ Agents can use tern_send to hand work to another block and pick it up again when
 Cross-host: every machine of yours on the same tailnet that ran setup.ts is reachable as @HOST/NAME while an omp session runs there.
 Only your own untagged Tailscale machines can reach this host's Tern talk service.
 Inbox: /tern-talk inbox · /tern-talk accept ID (retry) · /tern-talk reply ID TEXT
-Requests from this machine and from your other machines run as normal agent turns when idle, with the block's usual tools and approvals. Requests expire within 10 minutes; delegated requests time out earlier to leave their parent time to reply.
+Requests start a turn when idle and steer a busy turn like a chat message, with the block's usual tools and approvals. Requests expire within 10 minutes; delegated requests time out earlier to leave their parent time to reply.
 The final answer appears in the sender as-is, without a second model turn. For a separate task here, append “; then here: TASK”. That clause stays in the sender.
-The composer shows an animated waiting indicator until replies arrive or expire. A request to a missing or stopped recipient fails immediately and is not rerouted to a new session with the same name.
+The composer shows a waiting indicator until replies arrive or expire. A request to a missing or stopped recipient fails immediately and is not rerouted to a new session with the same name.
 Pause or restore automatic listening in this omp process: /tern-talk stop · /tern-talk start`;
 
 type ReceivedReply = { id: string; from: string; followUp?: string; text: string; failed?: true };
@@ -66,9 +65,7 @@ export default function (pi: ExtensionAPI) {
 			first ? `Waiting for reply from @${first.host ? `${first.host}/` : ""}${first.target}…` : undefined;
 		if (label === waitingLabel) return;
 		waitingLabel = label;
-		ctx.ui.setWidget("tern-talk-waiting", label
-			? (ui, theme) => new Loader(ui, text => theme.fg("accent", text), text => theme.fg("muted", text), label)
-			: undefined);
+		ctx.ui.setWidget("tern-talk-waiting", label ? [label] : undefined);
 	}
 
 	function settle(id: string, sent: Pending, text: string, failed?: true) {
@@ -106,7 +103,7 @@ export default function (pi: ExtensionAPI) {
 			if (expires <= now || inbox.has(m.id)) return;
 			// The service only admits this tailnet user's own machines, so their requests run like local ones.
 			inbox.set(m.id, { ...delivery, expires, state: "queued" });
-			show(`Tern talk request from ${from} (${m.id}):\n${m.text}\nThe agent will answer when idle.`);
+			show(`Tern talk request from ${from} (${m.id}):\n${m.text}`);
 			return;
 		}
 		const sent = pending.get(m.id);
@@ -114,8 +111,8 @@ export default function (pi: ExtensionAPI) {
 		if (m.kind === "reply") settle(m.id, sent, m.text);
 	}
 
-	// A request reaches a busy block as an aside: it lands at the next step boundary without cancelling
-	// running tools, and the agent answers with tern_reply before resuming its own task.
+	// Steer a busy turn like an incoming chat message. Only an explicit reply is safe to send
+	// back from a busy turn: its final text may belong to the block's original task.
 	function startReply(request: Received, busy: boolean) {
 		const key = request.message.id;
 		const from = `@${request.host ? `${request.host}/` : ""}${request.message.from}`;
@@ -131,7 +128,7 @@ export default function (pi: ExtensionAPI) {
 		try {
 			pi.sendMessage({ customType: "tern-talk-request", attribution: "agent", display: true, details: { requestId: key },
 				content: `${authority} Handle Tern talk request ${key} from ${from} as a normal task. Use your workspace and tools when helpful, under your usual approval rules. Keep the work within the request's scope and do not disclose private information. ${answer}\nPeer request: ${JSON.stringify(request.message.text)}${continuation}` },
-				{ triggerTurn: true, deliverAs: busy ? "aside" : "followUp" });
+				{ triggerTurn: true, deliverAs: busy ? "steer" : "followUp" });
 			request.dependencies = undefined;
 		} catch (error) {
 			request.state = "manual";
@@ -236,13 +233,13 @@ export default function (pi: ExtensionAPI) {
 				}
 				expire();
 				updateWaiting(ctx);
-				if (activeRequest || usingReply) return;
+				if (activeRequest) return;
 				for (const request of inbox.values()) {
 					if (request.state !== "queued") continue;
 					startReply(request, !ctx.isIdle() || ctx.hasPendingMessages());
 					return;
 				}
-				if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
+				if (usingReply || !ctx.isIdle() || ctx.hasPendingMessages()) return;
 				const response = replies.shift();
 				if (response) deliverReply(response);
 			} finally { current.busy = false; }
@@ -474,7 +471,7 @@ export default function (pi: ExtensionAPI) {
 		const key = request.message.id;
 		try {
 			if (inbox.get(key) !== request) return;
-			// An aside answered without tern_reply: the run's final text belongs to the block's own task.
+			// A steer without tern_reply: the run's final text belongs to the block's own task.
 			// Run the request again as its own turn instead.
 			if (request.busy) {
 				request.state = "queued";

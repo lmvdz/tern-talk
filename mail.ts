@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 export const alias = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 export const id = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export const lifetime = 10 * 60_000;
+export const heartbeatInterval = 15_000;
+const leaseDuration = 6 * heartbeatInterval;
 const root = join(process.env.OMP_TERN_TALK_HOME ?? join(homedir(), ".omp", "tern-talk"), "peers");
 const terminalControl = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/;
 const maxMessage = 60 * 1024;
@@ -61,7 +63,7 @@ export async function register(name: string, pane: string, automatic?: true): Pr
 	const dir = join(root, peer.key);
 	await mkdir(dir, { recursive: true, mode: 0o700 });
 	const temp = join(dir, "peer.tmp");
-	await writeFile(temp, JSON.stringify(peer), { mode: 0o600 });
+	await writeFile(temp, JSON.stringify({ ...peer, lease: true }), { mode: 0o600 });
 	await rename(temp, join(dir, "peer.json"));
 	return peer;
 }
@@ -70,13 +72,34 @@ export async function unregister(peer: Peer): Promise<void> {
 	await rm(join(root, peer.key), { recursive: true, force: true });
 }
 
+export async function renewPeer(peer: Peer, now: number): Promise<void> {
+	const seconds = now / 1000;
+	try { await utimes(join(root, peer.key, "peer.json"), seconds, seconds); }
+	catch (error) {
+		// The session may have unregistered while its polling tick was in flight.
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
+}
+
 export async function peerByKey(key: string): Promise<Peer | undefined> {
 	if (!id.test(key)) return;
-	const peer: Peer | undefined = await readJson(join(root, key, "peer.json"));
+	const path = join(root, key, "peer.json");
+	const peer: (Peer & { lease?: true }) | undefined = await readJson(path);
 	if (!peer || peer.key !== key || !alias.test(peer.name) || !/^\d+$/.test(peer.pane) || !Number.isSafeInteger(peer.pid) || peer.pid <= 0) return;
+	if (peer.lease === true) {
+		try {
+			// A recycled PID cannot renew the original listener's registration.
+			if (Date.now() - (await stat(path)).mtimeMs < leaseDuration) return peer;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+		return;
+	}
+	// Older sessions can still participate until they reload.
 	try { process.kill(peer.pid, 0); }
 	catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+		const { code } = error as NodeJS.ErrnoException;
+		if (code === "ESRCH" || code === "EPERM") return;
 		throw error;
 	}
 	return peer;

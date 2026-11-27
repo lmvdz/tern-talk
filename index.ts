@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { randomUUID } from "node:crypto";
 import { addressCompletion } from "./completion.ts";
 import { readFileSync } from "node:fs";
-import { alias, drain, enqueue, id, lifetime, livePeers, paneAlias, peerAddresses, peerByKey, peerName, peersByName, register, run, tern, unregister, visiblePanes, type Delivery, type Message, type Peer } from "./mail.ts";
+import { alias, drain, enqueue, heartbeatInterval, id, lifetime, livePeers, paneAlias, peerAddresses, peerByKey, peerName, peersByName, register, renewPeer, run, tern, unregister, visiblePanes, type Delivery, type Message, type Peer } from "./mail.ts";
 import { ensureService, remoteHosts, remoteSend } from "./net.ts";
 import { naturalAddress } from "./natural.ts";
 
@@ -195,6 +195,7 @@ export default function (pi: ExtensionAPI) {
 		const panes = await visiblePanes().catch(() => undefined);
 		const name = customName ?? panes?.get(paneId)?.name ?? `pane-${paneId}`;
 		const peer = await register(name, paneId, customName ? undefined : true);
+		let nextHeartbeat = Date.now() + heartbeatInterval;
 		let nextPeerCheck = 0;
 		let nextServiceCheck = 0;
 		let nextUpgradeCheck = Date.now() + 15_000;
@@ -204,6 +205,10 @@ export default function (pi: ExtensionAPI) {
 			try {
 				const missing: [string, Pending][] = [];
 				const now = Date.now();
+				if (now >= nextHeartbeat) {
+					await renewPeer(peer, now);
+					nextHeartbeat = now + heartbeatInterval;
+				}
 				if (now >= nextServiceCheck) {
 					nextServiceCheck = now + 60_000;
 					void ensureService().catch(() => { /* Tailscale is down; local talk still works. */ });

@@ -1,6 +1,6 @@
 {
   "name": "tern-talk",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "private": true,
   "license": "UNLICENSED",
   "description": "Address omp sessions by name in Tern and exchange correlated replies.",

@@ -33,6 +33,8 @@ Plain English works too: `tell TERN on lars macbook to check the tests`, `ask MO
 
 The `; then here:` clause runs only in the sender after a reply. Agents can hand work off with `tern_send` and resume from a correlated reply. Every omp session in Tern listens automatically under its tab or block name; `/tern-talk listen NAME` sets an explicit address and `/tern-talk stop` pauses it. Requests from this machine and from your other machines run automatically under the recipient's usual tool approvals. An idle block answers in a new turn. A busy block gets a steer, like a new chat message: it doesn't abort the turn, but omp may skip tool calls that haven't started. The block answers with `tern_reply` and resumes its own work. `/tern-talk reply ID TEXT` answers by hand instead.
 
+Listeners renew their registration every 15 seconds. If a session exits without unregistering, its address expires after 90 seconds, even if the OS reuses its process ID.
+
 ## How cross-host delivery works
 
 The first omp session on a machine starts `daemon.ts`, a small HTTP service bound only to that machine's Tailscale IPv4 address on port 7470 (`TERN_TALK_PORT` overrides it). It exits two minutes after the last omp session stops listening. The sending machine's name comes from Tailscale: the service maps the WireGuard source address to a tailnet node. It accepts only nodes that belong to the same Tailscale user and are untagged, so there is no separate allowlist. A request to an unknown or stopped alias fails immediately. Messages are limited to 60 KiB.

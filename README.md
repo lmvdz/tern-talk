@@ -33,6 +33,8 @@ Plain English works too: `tell TERN on lars macbook to check the tests`, `ask MO
 
 The `; then here:` clause runs only in the sender after a reply. Agents can hand work off with `tern_send` and resume from a correlated reply. Every omp session in Tern listens automatically under its tab or block name; `/tern-talk listen NAME` sets an explicit address and `/tern-talk stop` pauses it. Requests from this machine and from your other machines run automatically under the recipient's usual tool approvals. An idle block answers in a new turn. A busy block gets a steer, like a new chat message: it doesn't abort the turn, but omp may skip tool calls that haven't started. The block answers with `tern_reply` and resumes its own work. `/tern-talk reply ID TEXT` answers by hand instead.
 
+Replies show up in the sender. When a reply has a requested follow-up, it can steer the sender’s current turn rather than waiting for it to finish. If the sender is already answering another Tern Talk request, that follow-up waits so the two answers don’t get mixed up.
+
 Listeners renew their registration every 15 seconds. If a session exits without unregistering, its address expires after 90 seconds, even if the OS reuses its process ID.
 
 ## How cross-host delivery works

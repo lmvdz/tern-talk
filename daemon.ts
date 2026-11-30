@@ -1,6 +1,6 @@
 // This host's Tern talk service. omp sessions start it on demand; it exits once none have listened for a while.
 // It binds only the Tailscale address and accepts only this tailnet user's own untagged machines.
-import { decode, enqueue, lifetime, livePeers, peerAddresses, peerByKey, peersByName, visiblePanes } from "./mail.ts";
+import { decode, enqueue, lifetime, livePeers, peerAddresses, peerByKey, peersByName, pidTarget, visiblePanes } from "./mail.ts";
 import { port, tailnet, trusted, version, type Node } from "./net.ts";
 
 const idleExitMs = 2 * 60_000;
@@ -33,10 +33,14 @@ async function receive(host: string, body: string): Promise<Response> {
 	const receipt = `${host}/${message.kind}/${message.id}`;
 	if (seen.has(receipt)) return Response.json({ ok: true });
 	if (message.kind === "request") {
-		const panes = await visiblePanes().catch(() => undefined);
-		const targets = peersByName(message.to, await livePeers(), panes);
+		const pid = pidTarget.exec(message.to)?.[1];
+		const peers = await livePeers();
+		const targets = pid
+			? peers.filter(peer => peer.pid === Number(pid))
+			: peersByName(message.to, peers, await visiblePanes().catch(() => undefined));
 		if (targets.length !== 1) {
-			return fail(404, targets.length ? `@${message.to} is ambiguous on @${self.name}.` : `No omp session is listening as @${message.to} on @${self.name}.`);
+			const target = pid ? `agent://${self.name}/${pid}` : `@${self.name}/${message.to}`;
+			return fail(targets.length ? 409 : 404, targets.length ? `${target} is ambiguous.` : `No omp session is listening as ${target}.`);
 		}
 		await enqueue(targets[0], { host, message });
 	} else {
@@ -58,7 +62,7 @@ const server = Bun.serve({
 		if (request.method === "GET" && pathname === "/v1/health") return Response.json({ name: self.name, v: 2, version, pid: process.pid });
 		if (request.method === "GET" && pathname === "/v1/aliases") {
 			const panes = await visiblePanes().catch(() => undefined);
-			return Response.json(peerAddresses(await livePeers(), panes).map(({ address, label }) => ({ address, label })));
+			return Response.json(peerAddresses(await livePeers(), panes).map(({ address, label, pid }) => ({ address, label, pid })));
 		}
 		if (request.method === "POST" && pathname === "/v1/message") {
 			const body = await request.text();

@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { randomUUID } from "node:crypto";
 import { addressCompletion } from "./completion.ts";
 import { readFileSync } from "node:fs";
-import { alias, drain, enqueue, heartbeatInterval, id, lifetime, livePeers, paneAlias, peerAddresses, peerByKey, peerName, peersByName, register, renewPeer, run, tern, unregister, visiblePanes, type Delivery, type Message, type Peer } from "./mail.ts";
+import { alias, drain, enqueue, heartbeatInterval, id, lifetime, livePeers, paneAlias, peerAddresses, peerByKey, peerName, peersByName, pidTarget, register, renewPeer, run, tern, unregister, visiblePanes, type Delivery, type Message, type Peer } from "./mail.ts";
 import { ensureService, remoteHosts, remoteSend } from "./net.ts";
 import { naturalAddress } from "./natural.ts";
 
@@ -12,14 +12,20 @@ const { version: loadedVersion }: { version: string } = JSON.parse(readFileSync(
 
 const phrase = /^talk\s+with\s+@/i;
 const address = /^@([a-z0-9][a-z0-9_.-]{0,63})(?:\/([a-z0-9][a-z0-9_.-]{0,63}))?\s+([\s\S]+)$/i;
+const remoteReference = "agent://((?!\\d+/)[a-z0-9][a-z0-9_.-]{0,63})/([1-9]\\d{0,9})";
+const remotePrompt = new RegExp(`^(?:talk\\s+with\\s+)?${remoteReference}(?:\\s+([\\s\\S]+))?$`, "i");
+const remoteTarget = new RegExp(`^${remoteReference}$`, "i");
+
+function formatTarget(target: string, host?: string): string {
+	const pid = host && pidTarget.exec(target)?.[1];
+	return pid ? `agent://${host}/${pid}` : `@${host ? `${host}/` : ""}${target}`;
+}
 
 const replyReserveMs = 30_000;
-const help = `Tern talk starts automatically in omp blocks. Local suggestions show tab or block titles, or the workspace name. @pane-ID disambiguates shared names.
-Other recognized local agent processes appear as disabled rows. Only listening omp blocks have Tern talk addresses.
+const help = `Tern talk starts automatically in omp blocks. The @ picker uses native omp mentions for local sessions and adds remote hosts. Only listening omp blocks have Tern talk addresses.
 Optional custom address: /tern-talk listen NAME
-Send locally: @ZKAPI Check the API tests
-Send cross-host: @host/ZKAPI Check the API tests
-Type “@” in an empty draft, choose a block with Tab, then type your prompt. Quotes around the prompt are optional. For a file with the same name, use @./NAME.
+Send locally: use omp's native mention to ask your agent to contact a local session, or type @ZKAPI Check the API tests.
+Send cross-host: pick @host/ and select a block, then add your prompt after agent://host/PID. Typing @host/ZKAPI still works.
 Agents can use tern_send to hand work to another block and pick it up again when the peer replies.
 Cross-host: every machine of yours on the same tailnet that ran setup.ts is reachable as @HOST/NAME while an omp session runs there.
 Only your own untagged Tailscale machines can reach this host's Tern talk service.
@@ -53,7 +59,7 @@ export default function (pi: ExtensionAPI) {
 	const inbox = new Map<string, Received>();
 	const pending = new Map<string, Pending>();
 	let waitingLabel: string | undefined;
-	const completion = addressCompletion(paneId, () => listening?.peer);
+	const completion = addressCompletion(() => listening?.peer);
 
 	function show(content: string) {
 		pi.sendMessage({ customType: "tern-talk", attribution: "agent", content, display: true, excludeFromContext: true });
@@ -62,7 +68,7 @@ export default function (pi: ExtensionAPI) {
 	function updateWaiting(ctx: ExtensionContext) {
 		const first = pending.values().next().value;
 		const label = pending.size > 1 ? `Waiting for ${pending.size} Tern replies…` :
-			first ? `Waiting for reply from @${first.host ? `${first.host}/` : ""}${first.target}…` : undefined;
+			first ? `Waiting for reply from ${formatTarget(first.target, first.host)}…` : undefined;
 		if (label === waitingLabel) return;
 		waitingLabel = label;
 		ctx.ui.setWidget("tern-talk-waiting", label ? [label] : undefined);
@@ -70,7 +76,7 @@ export default function (pi: ExtensionAPI) {
 
 	function settle(id: string, sent: Pending, text: string, failed?: true) {
 		pending.delete(id);
-		const from = `@${sent.host ? `${sent.host}/` : ""}${sent.target}`;
+		const from = formatTarget(sent.target, sent.host);
 		const response: ReceivedReply = { id, from, followUp: sent.followUp, text, failed };
 		const parent = sent.parent;
 		if (parent && inbox.get(parent.message.id) === parent && parent.dependencies?.has(id)) {
@@ -289,7 +295,7 @@ export default function (pi: ExtensionAPI) {
 		try {
 			if (host) {
 				await remoteSend(host, message);
-				show(`Sent Tern talk to @${host}/${target} (${message.id}).`);
+				show(`Sent Tern talk to ${formatTarget(target, host)} (${message.id}).`);
 			} else if (peer) {
 				await enqueue(peer, { message });
 				show(`Sent Tern talk to @${target} (${message.id}).`);
@@ -335,20 +341,24 @@ export default function (pi: ExtensionAPI) {
 	pi.on("input", async (event, ctx) => {
 		if (ctx.agent.kind !== "main" || ctx.mode !== "tui") return;
 		const input = event.text.trim();
+		const reference = remotePrompt.exec(input);
+		const talk = phrase.test(input);
 		// "tell TERN on lars macbook …" becomes "@larss-macbook-pro/TERN …" when it names a real block.
-		const natural = !phrase.test(input) && !address.test(input)
+		const natural = !reference && !talk && !address.test(input)
 			? await naturalAddress(input, async () => {
 				const panes = await visiblePanes();
 				return peerAddresses(await livePeers(panes), panes, paneId);
 			}).catch(() => undefined)
 			: undefined;
-		const explicit = phrase.test(input) || !!natural;
-		const match = address.exec(natural ?? (phrase.test(input) ? input.replace(phrase, "@") : input));
+		const explicit = !!reference || talk || !!natural;
+		const match = reference || address.exec(natural ?? (talk ? input.replace(phrase, "@") : input));
 		if (!match && !explicit) return;
 		try {
-			if (!match) throw new Error("Use @NAME PROMPT or @HOST/NAME PROMPT.");
-			const [, first, second, body] = match;
-			const task = phrase.test(input) ? body.replace(/^about(?:\s+|$)/i, "") : body;
+			if (!match) throw new Error("Use @NAME PROMPT, @HOST/NAME PROMPT or agent://HOST/PID PROMPT.");
+			const first = reference ? match[1].toLowerCase() : match[1];
+			const second = reference ? `pid:${match[2]}` : match[2];
+			const body = match[3] ?? "";
+			const task = (talk || /^talk\s+with\s+/i.test(input)) ? body.replace(/^about(?:\s+|$)/i, "") : body;
 			const separator = /^"[\s\S]*"$/.test(task) ? null : /;\s*then here:/i.exec(task);
 			const prompt = (separator ? task.slice(0, separator.index) : task).trim();
 			const text = (/^"([\s\S]*)"$/.exec(prompt)?.[1] ?? prompt).trim();
@@ -364,23 +374,28 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "tern_send",
 		label: "Message Tern block",
-		description: "Send a task, review, or concrete follow-up to an omp peer in Tern. Use its exact @alias or @host/alias. Work can continue while the peer is busy; a correlated reply returns as a follow-up here. Use this within the operator's task, not for automatic acknowledgments or duplicate work.",
+		description: "Send a task, review, or concrete follow-up to an omp peer in Tern. Use its exact remote agent://host/PID, @host/alias, or @alias. A correlated reply returns here. Do not use for automatic acknowledgments or duplicate work.",
 		loadMode: "essential",
 		approval: "exec",
 		parameters: pi.zod.object({
-			target: pi.zod.string().describe("Exact @alias or @host/alias, as shown in Tern talk suggestions"),
+			target: pi.zod.string().describe("Exact agent://host/PID, @host/alias, or @alias (use native omp messaging for local agent://PID references)"),
 			prompt: pi.zod.string().trim().min(1),
 			onReply: pi.zod.string().trim().min(1).optional().describe("What this block should do with the result. Omit to continue the current task without repeating the peer's work."),
 		}),
 		async execute(_callId, { target, prompt, onReply }, _signal, _update, ctx) {
 			if (ctx.agent.kind !== "main" || ctx.mode !== "tui") throw new Error("Tern messaging requires a main Tern session.");
-			const [first, second, ...extra] = target.trim().replace(/^@/, "").split("/");
-			if (!alias.test(first) || (second !== undefined && !alias.test(second)) || extra.length) throw new Error("Use an exact @alias or @host/alias.");
+			const reference = remoteTarget.exec(target.trim());
+			const [first, second, ...extra] = reference
+				? [reference[1].toLowerCase(), `pid:${reference[2]}`]
+				: target.trim().replace(/^@/, "").split("/");
+			if (!reference && (!alias.test(first) || (second !== undefined && !alias.test(second)) || extra.length)) {
+				throw new Error("Use an exact agent://host/PID, @host/alias, or @alias.");
+			}
 			const followUp = onReply ?? "Resume the task for which you contacted this peer. Use its result instead of redoing the work. If nothing remains, report completion to the operator; do not send an acknowledgment back.";
 			const requestId = await send(first, second, prompt, followUp, ctx, { explicit: true, parent: activeRequest });
 			if (!requestId) throw new Error("No matching Tern peer.");
 			return {
-				content: [{ type: "text", text: `Sent Tern message to @${first}${second ? `/${second}` : ""} (${requestId}). Continue any independent work; the reply will arrive separately.` }],
+				content: [{ type: "text", text: `Sent Tern message to ${formatTarget(second ?? first, second ? first : undefined)} (${requestId}). Continue any independent work; the reply will arrive separately.` }],
 				details: { requestId },
 			};
 		},

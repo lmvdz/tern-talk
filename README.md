@@ -22,10 +22,10 @@ When it finishes it prints one `ok`/`FAIL` line per host. Target hosts need an S
 
 ## Use
 
-In an omp session inside Tern, type `@` in an empty composer and pick a block. Other machines appear as `@host/`; pick one to see its blocks.
+In an omp session inside Tern, use the native `@` picker for local session mentions and IRC. Tern Talk adds `@host/` entries to that same picker. Select a remote block to insert `agent://host/PID`, then type your message. This is a Tern Talk address, not an IRC destination; it targets the running omp process on that host. Use `@host/NAME` if you want an address that survives a process restart.
 
 ```text
-@ZKAPI Review the API error handling
+agent://macbook/45428 Review the API error handling
 @ip-172-31-19-172/ZKAPI Review the API error handling; then here: fix anything the review finds
 ```
 
@@ -45,4 +45,4 @@ Versions before 0.2.0 delivered through tern-link and a switchboard window. That
 
 ## Credit
 
-Local agent discovery takes its approach from Wolfgang Schoenberger's [tern-control](https://github.com/wolfiesch/tern-control): look up Tern panes and classify their foreground processes. Tern Talk's address picker, mailboxes, and reply protocol are separate. See [THIRD_PARTY_NOTICES](./THIRD_PARTY_NOTICES) for the upstream MIT notice.
+Earlier local process discovery took its approach from Wolfgang Schoenberger's [tern-control](https://github.com/wolfiesch/tern-control); see [THIRD_PARTY_NOTICES](./THIRD_PARTY_NOTICES) for the upstream MIT notice.

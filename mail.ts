@@ -6,6 +6,7 @@ import { join } from "node:path";
 
 export const alias = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 export const id = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+export const pidTarget = /^pid:([1-9]\d{0,9})$/;
 export const lifetime = 10 * 60_000;
 export const heartbeatInterval = 15_000;
 const leaseDuration = 6 * heartbeatInterval;
@@ -21,9 +22,10 @@ export type Delivery = { host?: string; message: Message };
 function isMessage(value: unknown): value is Message {
 	if (!value || typeof value !== "object") return false;
 	const m = value as Message;
-	return m.v === 2 && typeof m.id === "string" && id.test(m.id) && typeof m.from === "string" && alias.test(m.from) &&
+	return m.v === 2 && typeof m.id === "string" && id.test(m.id) && typeof m.from === "string" &&
+		(alias.test(m.from) || (m.kind === "reply" && pidTarget.test(m.from))) &&
 		typeof m.sender === "string" && id.test(m.sender) && typeof m.text === "string" && !!m.text.trim() && !terminalControl.test(m.text) &&
-		typeof m.to === "string" && (m.kind === "request" ? alias.test(m.to) &&
+		typeof m.to === "string" && (m.kind === "request" ? (alias.test(m.to) || pidTarget.test(m.to)) &&
 			(m.deadline === undefined || (Number.isSafeInteger(m.deadline) && m.deadline > 0)) :
 			m.kind === "reply" && id.test(m.to));
 }
@@ -106,7 +108,7 @@ export async function peerByKey(key: string): Promise<Peer | undefined> {
 }
 
 export type PaneDirectory = ReadonlyMap<string, { name: string; label: string }>;
-export type PeerAddress = { address: string; name: string; label: string; pane: string };
+export type PeerAddress = { address: string; name: string; label: string; pane: string; pid: number };
 
 const noPanes: PaneDirectory = new Map();
 
@@ -131,7 +133,7 @@ export function peerAddresses(peers: Peer[], panes: PaneDirectory = noPanes, exc
 		counts.set(name, (counts.get(name) ?? 0) + 1);
 		paneCounts.set(peer.pane, (paneCounts.get(peer.pane) ?? 0) + 1);
 		const label = (peer.automatic && panes.get(peer.pane)?.label) || (paneAlias.test(name) ? "Unnamed omp block" : name);
-		return { name, label, pane: peer.pane };
+		return { name, label, pane: peer.pane, pid: peer.pid };
 	});
 	return candidates.flatMap(candidate => {
 		if (candidate.pane === excludePane) return [];

@@ -72,14 +72,15 @@ export async function remoteSend(host: string, message: Message): Promise<void> 
 	throw new Error(detail?.error ?? `@${host} refused the message (HTTP ${response.status}).`);
 }
 
-export type RemoteBlock = { address: string; label: string };
+export type RemoteBlock = { address: string; label: string; pid?: number };
 
 export async function remoteAliases(host: string, signal?: AbortSignal): Promise<RemoteBlock[]> {
 	const response = await call(host, "/v1/aliases", { signal });
 	if (!response.ok) return [];
 	const blocks = await response.json().catch(() => []) as unknown;
 	return Array.isArray(blocks) ? blocks.filter((block): block is RemoteBlock =>
-		typeof block?.address === "string" && alias.test(block.address) && typeof block.label === "string") : [];
+		typeof block?.address === "string" && alias.test(block.address) && typeof block.label === "string" &&
+		(block.pid === undefined || (Number.isSafeInteger(block.pid) && block.pid > 0 && block.pid < 10_000_000_000))) : [];
 }
 
 // Online machines of this user that answer as Tern talk hosts, this one excluded.
